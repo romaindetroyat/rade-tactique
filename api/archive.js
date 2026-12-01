@@ -17,7 +17,7 @@
 
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { mergeDoc, emptyDoc, docEquals, canon, sameBody, slug, LOCAL_ONLY, FICHE, LISTS, MAX_HIST } from '../js/archmerge.js';
+import { mergeDoc, emptyDoc, docEquals, canon, sameBody, slug, LOCAL_ONLY, FICHE, LISTS, MAX_HIST, POINTS, reponseValide } from '../js/archmerge.js';
 import { espaceDe, prefixe, env, POLITIQUE } from './_espace.js';
 
 export const MAX_LIGHT = 3_500_000, MAX_REGATTA = 150_000, MAX_REGATTAS = 200;
@@ -92,6 +92,22 @@ export function cleanDoc(doc, now, espace = 'naos') {
   }
   out.tomb = tombs(doc.tomb, now);
   if (pol.recalage) for (const [k, v] of Object.entries(isObj(doc.marks) ? doc.marks : {})) if (!DANGER.has(k) && MARK_KEY.test(k) && isObj(v) && Number.isFinite(v.t)) out.marks[k] = mark(v, now);
+  // réponses aux « Points à confirmer » (261201-f00, D-04) : espace qui les accepte seulement (Naos : rien n’est copié, document de la v43) ;
+  // liste blanche des questions et des valeurs (POINTS), remarque de MAX_NOTE caractères au plus, sinon la réponse est écartée sans refuser le
+  // document ; remarque vide omise ; date future ramenée ; le `by` du client n’est jamais copié (posé par attribute)
+  if (pol.reponses && isObj(doc.reponses)) {
+    const rep = {};
+    for (const id of Object.keys(POINTS)) {
+      const e = Object.hasOwn(doc.reponses, id) ? doc.reponses[id] : null;
+      if (!isObj(e)) continue;
+      const c = { v: e.v, t: e.t };
+      if (e.note !== undefined && e.note !== '') c.note = e.note;
+      if (!reponseValide(id, c)) continue;
+      c.t = clampT(c.t, now);
+      rep[id] = c;
+    }
+    if (Object.keys(rep).length) out.reponses = rep;
+  }
   return out;
 }
 
@@ -130,6 +146,14 @@ export function attribute(incoming, stored, who) {
     if (p && canon({ ...p, h: 0 }) === canon({ ...v, by: p.by, h: 0 })) return [k, p];
     return [k, { ...v, by: knownMark(p, v)?.by ?? who }];
   }));
+  // réponses : une réponse identique (valeur, remarque, date) à celle stockée garde son auteur ; toute autre est signée par l’équipier connecté
+  if (incoming.reponses) {
+    out.reponses = Object.fromEntries(Object.entries(incoming.reponses).map(([id, e]) => {
+      const p = stored.reponses?.[id];
+      const meme = p && p.v === e.v && (p.note ?? null) === (e.note ?? null) && p.t === e.t;
+      return [id, { ...e, by: meme ? p.by ?? null : who }];
+    }));
+  }
   return out;
 }
 

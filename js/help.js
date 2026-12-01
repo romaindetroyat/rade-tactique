@@ -210,10 +210,12 @@ export function openJournal() {
   };
 }
 
+// Rend vrai si l’accueil s’est ouvert (première ouverture de l’appareil) : la liste des points à confirmer attend alors l’ouverture suivante
 export function maybeWelcome() {
   let seen = false;
   try { seen = localStorage.getItem('rade.welcome') === '1'; localStorage.setItem('rade.welcome', '1'); } catch { /* stockage indisponible */ }
   if (!seen) openGuide();
+  return !seen;
 }
 
 // ───────────────────────── partage

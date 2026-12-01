@@ -57,6 +57,20 @@ const INIT = () => {
   }
 };
 
+// Points à confirmer de l’espace Tofinou (261201-f00) : les cinq réponses semées avant tout script de la page, seulement sur l’hôte de Tofinou
+// (ou un aperçu qui a retenu l’espace Tofinou) et si la clé est absente, pour que les scénarios d’avant la liste ne la voient pas s’ouvrir.
+// Naos n’est jamais semé. Le scénario tofinou-points ouvre ses contextes avec `points: false`.
+const SEME_POINTS = (t) => {
+  try {
+    const tofi = location.hostname === 'tofinou.localhost' || localStorage.getItem('rade.espace.v1') === 'tofinou';
+    if (tofi && localStorage.getItem('rade.points.v1') == null) {
+      const r = (v) => ({ v, t, by: null });
+      localStorage.setItem('rade.points.v1', JSON.stringify({ voile: r('genois'), quille: r('220'), bouees: r('ok'), vents: r('ok'), zones: r('ok') }));
+    }
+  } catch { /* stockage refusé : la liste s’ouvrira */ }
+};
+const T_POINTS = Date.parse('2026-10-01T08:00:00Z');
+
 // ───────────────────────── outils communs
 
 // Hôtes d’essai des espaces (08-04) : l’espace Tofinou à son hôte connu, un aperçu (hôte inconnu) ; tous deux résolus vers le serveur local
@@ -70,10 +84,11 @@ const baseSur = (base, hote) => { const u = new URL(base); u.hostname = hote; re
 // geo : { latitude, longitude } du GPS simulé (l’autorisation est donnée) ; sans lui, aucune position n’est fournie
 // worker : service worker AUTORISÉ (scénario brest-avion seulement) ; alors aucune route n’est posée (Playwright ne route pas les requêtes du
 // worker) : les autres hôtes restent injoignables par --host-resolver-rules du lancement de Chromium
-async function ouvreContexte(browser, { heure, geo = null, worker = false }) {
+async function ouvreContexte(browser, { heure, geo = null, worker = false, points = true }) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'fr-FR', timezoneId: 'Europe/Paris', serviceWorkers: worker ? 'allow' : 'block', ...(geo ? { geolocation: geo, permissions: ['geolocation'] } : {}) });
   await ctx.clock.setFixedTime(new Date(heure));         // d’abord : INIT doit s’exécuter après le script de l’horloge de Playwright
   await ctx.addInitScript(INIT);
+  if (points) await ctx.addInitScript(SEME_POINTS, T_POINTS);
   // chaque page du contexte, fenêtres ouvertes par l’app comprises (« Plein écran » du rapport) : violations relevées avant tout filtre
   ctx.on('page', (p) => p.on('console', (m) => { if (VIOLATION.test(m.text())) violations.push(m.text().slice(0, 300)); }));
   // seul l’hôte local est joignable (127.0.0.1, et les hôtes d’essai des espaces : HOTES_ESSAI) ; une route enregistrée ensuite par un scénario passe avant celle-ci
@@ -4713,7 +4728,83 @@ async function tofinouParcours({ browser, base: base0 }) {
   }
 }
 
-const SCENARIOS = { baie, accueil, 'jour-j': jourJ, 'deux-telephones': deuxTelephones, reprise, equipage, archive, 'archive-bouees': archiveBouees, archivehors: archiveHors, creer, manche, auteur, ic, 'depuis-ic': depuisIC, vraisemblance, gel, 'debrief-tardif': debriefTardif, gpx, 'gpx-choix': gpxChoix, ia, 'ia-erreurs': iaErreurs, arbitre, bouees, guide, entetes, 'retour-port': retourPort, banane, 'banane-manche': bananeManche, 'banane-debrief': bananeDebrief, 'porte-ic': porteIC, 'modifier-manche': modifierManche, 'toulon-vue': toulonVue, 'plan-eau': planEau, 'brest-avion': brestAvion, 'regate-brest': regateBrest, 'brest-courant': brestCourant, gpen, 'naos-cles': naosCles, 'tofinou-demarrage': tofinouDemarrage, 'espace-garde': espaceGarde, 'tofinou-bateau': tofinouBateau, 'tofinou-identite': tofinouIdentite, 'bormes-local': bormesLocal, 'tofinou-ia': tofinouIa, 'tofinou-ic': tofinouIc, 'tofinou-parcours': tofinouParcours };
+// ───────────────────────── Points à confirmer de l’espace Tofinou (tâche rapide 261201-f00)
+const ptVisible = (page) => page.locator('#modal.points:not([hidden])').count().then((n) => n > 0);
+const ptAttend = (page) => page.waitForSelector('#modal.points:not([hidden]) #ptReste', { timeout: 20000 });
+const ptEtats = (page) => page.locator('#modal [data-pt] [data-pt-etat]').allTextContents();
+// Après la carte : 1 s de plus, puis aucune liste
+async function ptAbsente(page, quand) {
+  await page.waitForTimeout(1000);
+  assert.equal(await ptVisible(page), false, `aucune liste des points à confirmer ${quand}`);
+}
+// D-01 à D-07 : (A) le téléphone de Frédéric ouvre l’app de Tofinou : la liste s’ouvre, « Plus tard » la ferme et elle revient au lancement
+// suivant ; des réponses partielles (dont « À corriger » avec une remarque hostile) la font revenir avec ces réponses ; les cinq réponses la font
+// disparaître ; la synchronisation les porte dans l’archive de Tofinou, signées par le serveur.
+async function tofinouPoints({ browser, base: base0 }) {
+  const base = baseSur(base0, HOTES_ESSAI.tofinou);
+  const m = await mondeArchive('2026-12-02T09:14:00Z');           // mercredi : pas un jour du Challenge de la Baie (aucun verrou de journée)
+  const telephone = async (nom, opts = {}) => {
+    const ctx = await ouvreContexte(browser, { heure: new Date(m.t).toISOString(), points: false, ...opts }); m.ctxs.push(ctx);
+    await membreEspace(ctx, { membre: nom, espace: 'tofinou' });
+    await archiveEspace(ctx, m, nom, { espace: 'tofinou' });
+    const { page, erreurs } = await ouvrePage(ctx);
+    await ouvreApp(page, base);
+    await membreGarde(page, nom);
+    return { nom, ctx, page, erreurs };
+  };
+  try {
+    // ───── (A) téléphone de Frédéric
+    const F = await telephone('Frédéric'), P = F.page;
+    await ptAttend(P);
+    assert.equal(await P.locator('#modal [data-pt]').count(), 5, 'cinq questions');
+    assert.deepEqual(await ptEtats(P), Array(5).fill('Sans réponse'));
+    assert.equal(await texte(P, '#ptReste'), '5 questions sans réponse');
+    await P.click('#ptLater');
+    assert.equal(await ptVisible(P), false, '« Plus tard » ferme la liste');
+    await ouvreApp(P, base);
+    await ptAttend(P);                                               // revient au lancement suivant
+    await P.click('[data-pt-v="voile"][data-v="foc"]');
+    await P.click('[data-pt-v="quille"][data-v="120"]');
+    await P.click('[data-pt-v="bouees"][data-v="corriger"]');
+    assert.equal(await P.getAttribute('[data-pt-v="voile"][data-v="foc"]', 'aria-pressed'), 'true');
+    assert.equal(await texte(P, '#ptReste'), '2 questions sans réponse');
+    await P.fill('[data-pt-note="bouees"]', HOSTILE_PT);
+    await P.click('#ptSave');
+    await toastVu(P, 'Réponses enregistrées : 2 questions encore sans réponse', 10000);
+    assert.equal(await ptVisible(P), false);
+    await ouvreApp(P, base);
+    await ptAttend(P);
+    const etats = await ptEtats(P);
+    assert.deepEqual(etats.map((e) => /^Réponse de Frédéric le 02\/12 à 10:14$/.test(e)), [true, true, true, false, false], `réponses gardées : ${etats.join(' | ')}`);
+    assert.equal(await P.inputValue('[data-pt-note="bouees"]'), HOSTILE_PT, 'remarque intacte');
+    assert.equal(await P.locator('#modal img').count(), 0, 'aucune image créée par la remarque');
+    assert.equal(await P.getAttribute('[data-pt-v="bouees"][data-v="corriger"]', 'aria-pressed'), 'true');
+    await P.click('#ptLater');
+    await avanceHeure(m, 60e3);
+    // la liste se rouvre depuis la page (la même fonction que l’aide et l’onglet, tâche 2) : réponses vents et zones
+    await ouvreApp(P, base);
+    await ptAttend(P);
+    await P.click('[data-pt-v="vents"][data-v="ok"]');
+    await P.click('[data-pt-v="zones"][data-v="ok"]');
+    assert.equal(await texte(P, '#ptReste'), 'Toutes les questions ont une réponse');
+    await P.click('#ptSave');
+    await toastVu(P, 'Réponses enregistrées : partagées avec l’équipage', 10000);
+    await ouvreApp(P, base);
+    await ptAbsente(P, 'quand les cinq questions ont une réponse');
+    await synchronise(m, F);
+    const doc = JSON.parse(m.blob.store.get('tofinou/preview/light.json').text);
+    assert.deepEqual(Object.keys(doc.reponses), ['voile', 'quille', 'bouees', 'vents', 'zones']);
+    assert.deepEqual(Object.values(doc.reponses).map((e) => e.by), Array(5).fill('Frédéric'), 'réponses signées par le serveur');
+    assert.equal(doc.reponses.bouees.note, HOSTILE_PT);
+    assert.deepEqual([doc.reponses.voile.v, doc.reponses.quille.v, doc.reponses.bouees.v], ['foc', '120', 'corriger']);
+    sansErreur(F.erreurs, 'Frédéric');
+  } finally {
+    for (const c of m.ctxs) await c.close().catch(() => { /* déjà fermé */ });
+  }
+}
+const HOSTILE_PT = '<img src=x onerror=alert(1)>';
+
+const SCENARIOS = { baie, accueil, 'jour-j': jourJ, 'deux-telephones': deuxTelephones, reprise, equipage, archive, 'archive-bouees': archiveBouees, archivehors: archiveHors, creer, manche, auteur, ic, 'depuis-ic': depuisIC, vraisemblance, gel, 'debrief-tardif': debriefTardif, gpx, 'gpx-choix': gpxChoix, ia, 'ia-erreurs': iaErreurs, arbitre, bouees, guide, entetes, 'retour-port': retourPort, banane, 'banane-manche': bananeManche, 'banane-debrief': bananeDebrief, 'porte-ic': porteIC, 'modifier-manche': modifierManche, 'toulon-vue': toulonVue, 'plan-eau': planEau, 'brest-avion': brestAvion, 'regate-brest': regateBrest, 'brest-courant': brestCourant, gpen, 'naos-cles': naosCles, 'tofinou-demarrage': tofinouDemarrage, 'espace-garde': espaceGarde, 'tofinou-bateau': tofinouBateau, 'tofinou-identite': tofinouIdentite, 'bormes-local': bormesLocal, 'tofinou-ia': tofinouIa, 'tofinou-ic': tofinouIc, 'tofinou-parcours': tofinouParcours, 'tofinou-points': tofinouPoints };
 
 // ───────────────────────── lancement
 

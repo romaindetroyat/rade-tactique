@@ -154,7 +154,43 @@ export function mergeMarks(a = {}, b = {}) {
   return out;
 }
 
-// Document partagé : { v:1, regattas: { id: R }, tomb: { 'regatta:id': {t,by} }, marks }
+// Réponses aux « Points à confirmer » (tâche rapide 261201-f00, D-04) : { [question]: { v, note?, t, by } }, à plat dans le document léger
+// comme `marks`, jamais dans une régate. Champ à part et facultatif : posé seulement s’il reste au moins une réponse, si bien qu’un document
+// sans réponse garde exactement la forme de la v45 (`v` reste 1). Un téléphone v44/v45 l’ignore (sa fusion ne le connaît pas) et le serveur le
+// garde quand ce téléphone renvoie le document sans lui. Espace Tofinou seulement : l’archive de Naos ne l’accepte jamais (POLITIQUE.reponses
+// d’api/_espace.js, cleanDoc d’api/archive.js). Liste blanche écrite ici : la fonction du serveur n’embarque que ce module.
+export const POINTS = Object.freeze({
+  voile: Object.freeze(['genois', 'foc']),
+  quille: Object.freeze(['120', '220']),                                          // centimètres : « 1,20 m » / « 2,20 m »
+  bouees: Object.freeze(['ok', 'corriger']),
+  vents: Object.freeze(['ok', 'corriger']),
+  zones: Object.freeze(['ok', 'corriger']),
+});
+export const MAX_NOTE = 500;                                                       // remarque libre : caractères au plus
+// Réponse acceptable : question connue, valeur de la liste, date finie, remarque absente ou texte non vide borné, auteur absent, null ou court
+export function reponseValide(id, e) {
+  if (typeof id !== 'string' || DANGER.has(id) || !Object.hasOwn(POINTS, id)) return false;
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return false;
+  if (!POINTS[id].includes(e.v) || !Number.isFinite(e.t) || e.t < 0) return false;
+  if (e.note !== undefined && !(typeof e.note === 'string' && e.note.length > 0 && e.note.length <= MAX_NOTE)) return false;
+  return e.by === undefined || e.by === null || (typeof e.by === 'string' && e.by.length <= 40);
+}
+// Dernier écrit gagne par question ; à date égale : contenu (valeur, remarque), puis la réponse qui a un auteur, puis l’auteur (comme winsC)
+const repWins = (x, y) => ((x.t - y.t) || cmp(canon({ v: x.v, note: x.note }), canon({ v: y.v, note: y.note }))
+  || ((x.by != null) - (y.by != null)) || cmp(String(x.by), String(y.by)));
+export function mergeReponses(a = {}, b = {}) {
+  const out = {};
+  for (const src of [a, b]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const id of Object.keys(POINTS)) {
+      if (!Object.hasOwn(src, id) || !reponseValide(id, src[id])) continue;      // réponse inconnue ou invalide : ignorée
+      if (!out[id] || repWins(src[id], out[id]) > 0) out[id] = src[id];
+    }
+  }
+  return out;
+}
+
+// Document partagé : { v:1, regattas: { id: R }, tomb: { 'regatta:id': {t,by} }, marks[, reponses] }
 export const emptyDoc = () => ({ v: 1, regattas: {}, tomb: {}, marks: {} });
 export function mergeDoc(a = emptyDoc(), b = emptyDoc()) {
   const tomb = mergeTomb(a.tomb, b.tomb), regattas = {};
@@ -163,7 +199,10 @@ export function mergeDoc(a = emptyDoc(), b = emptyDoc()) {
     const ra = a.regattas?.[id], rb = b.regattas?.[id];
     regattas[id] = mergeRegatta(ra || rb, rb || ra);                                  // seule d’un côté : fusionnée avec elle-même, ce qui normalise sa forme
   }
-  return { v: 1, regattas, tomb, marks: mergeMarks(a.marks, b.marks) };
+  const out = { v: 1, regattas, tomb, marks: mergeMarks(a.marks, b.marks) };
+  const reponses = mergeReponses(a.reponses, b.reponses);
+  if (Object.keys(reponses).length) out.reponses = reponses;                         // aucune réponse : document de la v45, sans la clé
+  return out;
 }
 export const docEquals = (a, b) => canon(a) === canon(b);
 

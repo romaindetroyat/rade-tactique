@@ -47,12 +47,14 @@ export function syncStatus({ off, active, online, busy, dirty = 0, lastOkAt = nu
 
 // ───────────────────────── document à envoyer et réponse appliquée
 
-// Document local à envoyer : les régates sales (toutes à la première synchronisation), les suppressions, les recalages de bouées
-export function buildDoc(st, { ids, marks = {} }) {
+// Document local à envoyer : les régates sales (toutes à la première synchronisation), les suppressions, les recalages de bouées, et
+// (espace Tofinou, 261201-f00) les réponses aux « Points à confirmer » : clé posée seulement s’il y en a (sinon corps de la v45)
+export function buildDoc(st, { ids, marks = {}, reponses = null }) {
   const doc = emptyDoc();
   for (const r of st.list) if (!ids || ids.includes(r.id)) doc.regattas[r.id] = toShared(r);
   for (const [id, t] of Object.entries(st.tomb || {})) doc.tomb[`regatta:${id}`] = { t: t.t, by: t.by ?? null };
   doc.marks = marks;
+  if (reponses && Object.keys(reponses).length) doc.reponses = reponses;
   return doc;
 }
 // Réponse du serveur appliquée à l’état local : `sel` reste celui de CET appareil ; la régate ouverte n’est pas dans l’état (D-A4) ; les manches sont triées et renumérotées
@@ -62,12 +64,13 @@ export function applyDoc(st, remote) {
   const list = Object.values(m.regattas).map((r) => fromShared(r, byId.get(r.id))).sort((a, b) => String(a.dateStart).localeCompare(String(b.dateStart)) || String(a.id).localeCompare(String(b.id)));
   const tomb = Object.fromEntries(Object.entries(m.tomb).map(([k, t]) => [k.replace(/^regatta:/, ''), t]));
   const { current, ...rest } = st;                                         // un état d’avant qui portait `current` le perd ici
-  return { st: { ...rest, list, tomb }, marks: m.marks };
+  return { st: { ...rest, list, tomb }, marks: m.marks, ...(m.reponses ? { reponses: m.reponses } : {}) };
 }
 
 // ───────────────────────── une synchronisation
 // deps : { now, fetchJson(method, query, body) → { status, body }, getState(), setState(st), getMarks(), setMarks(marks), meta (objet persisté),
-//          saveMeta(), isActive(), isOnline(), canApply(), caps (facultatif : plafonds de l’espace, sinon CAPS) }
+//          saveMeta(), isActive(), isOnline(), canApply(), caps (facultatif : plafonds de l’espace, sinon CAPS),
+//          getReponses(), setReponses(reponses) (facultatifs, espace Tofinou : réponses aux « Points à confirmer », marque « ~reponses ») }
 export async function runSync(d, reason = 'auto') {
   const t = d.now(), meta = d.meta;
   const first = !meta.first, snapshot = { ...(meta.dirty || {}) }, keys = Object.keys(snapshot), write = first || keys.length > 0;
@@ -82,7 +85,7 @@ export async function runSync(d, reason = 'auto') {
   let res;
   try {
     res = write
-      ? await d.fetchJson('PUT', { k: 'light' }, { doc: buildDoc(st, { ids, marks: first || snapshot['~marks'] ? d.getMarks() : {} }) })
+      ? await d.fetchJson('PUT', { k: 'light' }, { doc: buildDoc(st, { ids, marks: first || snapshot['~marks'] ? d.getMarks() : {}, reponses: d.getReponses && (first || snapshot['~reponses']) ? d.getReponses() : null }) })
       : await d.fetchJson('GET', { k: 'light', ...(meta.rev ? { rev: meta.rev } : {}) });
   } catch (e) {
     if (d.isActive()) { d.saveMeta(); return { skipped: 'course' }; }       // échange abandonné parce qu’une course a commencé : ce n’est pas un échec
@@ -104,6 +107,7 @@ export async function runSync(d, reason = 'auto') {
     try { d.backup?.(); } catch { /* la copie est facultative : un stockage plein ne bloque pas la synchronisation */ }
   }
   d.setState(out.st); d.setMarks(out.marks);
+  if (d.getReponses && d.setReponses) d.setReponses(out.reponses || {});     // sans ces deps (Naos) : comportement de la v45
   for (const k of keys) if (meta.dirty[k] === snapshot[k]) delete meta.dirty[k];
   meta.first = true; meta.rev = res.body.rev;
   d.saveMeta();
