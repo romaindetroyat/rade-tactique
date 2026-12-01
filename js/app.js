@@ -25,9 +25,10 @@ import { buildLegs, analyzeLeg, markAdvice, analyzeStart, trendOf, rankCourses, 
 import { BANANE_ID, BANANE, addBanane, banOf, banToState, cleanBan, courseMarkUse, legReached, banHorsEau, banHorsZone, courseBan, courseLaps } from './banane.js';
 import { optimalAngles, boatSpeed, trimAdvice, spiMinTwa, getPolar, setPolar, resetPolar, parsePolar } from './polar.js';
 import { renderJ80 } from './j80.js';
+import { QUESTIONS, lireReponses, ecrireReponses, sansReponse, enregistrer, fusionner, aOuvrir, pointsHTML, resteLibelle, texteTirant, texteVoile } from './aconfirmer.js';
 import { appliquerPolaireEspace, choisirVoile, voileDe } from './bateau.js';
 import { modelPoints, modelAt, idwAt, scoreModels, renderObsCard } from './obs.js';
-import { initTips, maybeWelcome, openGuide, openShare, tip, SYNC_TIP, DL_TIP, setEspacesMembre } from './help.js';
+import { initTips, maybeWelcome, openGuide, openShare, tip, SYNC_TIP, DL_TIP, setEspacesMembre, setPointsAide } from './help.js';
 import { parseWind, listen, say } from './voice.js';
 import { Recorder, listTracks, getTrack, deleteTrack, saveTrack, analyzeTrack, exportGPX, fromGPX } from './track.js';
 import { shroudsFor } from './tuning.js';
@@ -132,6 +133,10 @@ let IC = icOf(openReg());
 const SYNC = store.get('rade.sync.v1', {});
 delete SYNC.denied; delete SYNC.outdated; delete SYNC.marksDoc;                // code périmé, format plus récent : en mémoire seulement, ils retombent à la prochaine ouverture
 const saveSync = () => { const { denied, outdated, ...gardes } = SYNC; store.set('rade.sync.v1', gardes); };
+// Réponses aux « Points à confirmer » (espace Tofinou, 261201-f00) : rade.points.v1 lu seulement sous le drapeau de l’espace (Naos : rien lu)
+let REPONSES = ESPACE.pointsAConfirmer ? lireReponses(ESPACE, localStore()) : {};
+// entrée « Points à confirmer » de l’aide (D-05) : espace qui a le drapeau seulement ; Naos garde la fenêtre d’aide d’avant
+if (ESPACE.pointsAConfirmer) setPointsAide(() => ({ reste: sansReponse(REPONSES).length, ouvrir: () => ouvrirPoints({ auto: false }) }));
 function saveReg(next, { fromSync = false } = {}) {
   if (!fromSync) {
     const r = stampState(REG, next, { now: Date.now(), by: who() });
@@ -257,7 +262,7 @@ async function init() {
   mapOk();                                              // showTrace et le débrief attendaient la carte : ils peuvent continuer
   setTimeout(() => reprise(), 1500);                    // rattrapage des anciennes traces (ARCH2-01) : après la carte, avant la synchronisation d’ouverture, jamais attendu
   freezeTick('ouverture');                              // prévisions en cache ou embarquées déjà lues : le gel marche aussi hors réseau, sans rien attendre
-  maybeWelcome();
+  if (!maybeWelcome()) pointsAuDemarrage();          // accueil d’abord à la première ouverture ; sinon la liste des points à confirmer (Tofinou)
   renderTracks();
   refreshWeather(true);
   refreshLive();
@@ -2132,14 +2137,95 @@ function renderJ80Tab() {
     wind: analysis?.legs?.[0]?.wind,
     bateau: ESPACE.bateau,
     // voile d’avant (hors de Naos) : gardée dans rade.bateau.v1, nouvelle polaire par défaut, la polaire personnelle garde la priorité
-    ...(BATEAU.bateau ? { voile: voileDe(ESPACE, localStore()), onVoile: (v) => {
-      if (!choisirVoile(ESPACE, localStore(), v)) { toast('Choix de la voile d’avant non enregistré sur ce téléphone'); return; }
-      appliquerPolaireEspace(ESPACE, localStore());
-      BATEAU.voileAvant = AVANT[v] ?? 'Foc';
-      if (S.polar) { try { setPolar(S.polar.tws, S.polar.twa, S.polar.bsp, S.polar.source); } catch (e) { S.polar = null; report('polaire', e); } }
-      renderJ80Tab(); scheduleAnalysis();
-    } } : {}),
+    ...(BATEAU.bateau ? { voile: voileDe(ESPACE, localStore()), onVoile: appliquerVoile } : {}),
+    // points à confirmer (261201-f00) : tirant d’eau et voile répondus, bouton qui rouvre la liste ; Naos : onglet de la v43
+    ...(ESPACE.pointsAConfirmer ? { points: { tirant: texteTirant(REPONSES), voile: texteVoile(REPONSES) }, onPoints: () => ouvrirPoints({ auto: false }) } : {}),
   });
+}
+// Voile d’avant choisie dans l’onglet ou répondue aux points à confirmer (D-02) : rade.bateau.v1, polaire par défaut de l’espace, la polaire
+// personnelle garde la priorité, puis l’onglet et l’analyse sont refaits
+function appliquerVoile(v) {
+  if (!choisirVoile(ESPACE, localStore(), v)) { toast('Choix de la voile d’avant non enregistré sur ce téléphone'); return; }
+  appliquerPolaireEspace(ESPACE, localStore());
+  BATEAU.voileAvant = AVANT[v] ?? 'Foc';
+  if (S.polar) { try { setPolar(S.polar.tws, S.polar.twa, S.polar.bsp, S.polar.source); } catch (e) { S.polar = null; report('polaire', e); } }
+  renderJ80Tab(); scheduleAnalysis();
+}
+
+// ───────────────────────── POINTS À CONFIRMER (espace Tofinou, tâche rapide 261201-f00)
+// Questions de Romain sur le bateau et la baie : la liste s’ouvre d’elle-même au lancement tant qu’une question reste sans réponse, une fois
+// par lancement (« Plus tard » ne s’écrit nulle part : elle revient au lancement suivant), jamais pendant une course ou la journée verrouillée,
+// par-dessus le mode départ, une autre fenêtre ou une saisie. Réponses gardées sur ce téléphone puis partagées par l’archive de l’espace
+// (clé « ~reponses », envoi hors course comme les recalages de bouées). Remarques toujours affichées comme du texte. Naos : jamais.
+let ptDraft = null, ptAuto = false;                       // brouillon de la fenêtre ouverte : { [question]: { v?, note? } }
+const ptOuverte = () => { const m = document.getElementById('modal'); return !!m && !m.hidden && m.classList.contains('points'); };
+function ouvrirPoints({ auto = false } = {}) {
+  if (!ESPACE.pointsAConfirmer) return;
+  if (!ptOuverte() || !ptDraft) ptDraft = {};
+  ptAuto = auto;
+  dessinePoints();
+}
+// Dessine (ou redessine en gardant le brouillon et la position de lecture) la fenêtre des points à confirmer
+function dessinePoints() {
+  let m = document.getElementById('modal'); if (!m) { m = document.createElement('div'); m.id = 'modal'; document.body.appendChild(m); }
+  const haut = ptOuverte() ? m.querySelector('.modal-card')?.scrollTop ?? 0 : 0;
+  m.className = 'debrief points'; m.hidden = false;
+  m.innerHTML = `<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="ptTitre">${pointsHTML(REPONSES, ptDraft, { auto: ptAuto })}</div>`;
+  m.querySelector('.modal-card').scrollTop = haut;
+  const fermer = () => { m.hidden = true; ptDraft = null; };
+  m.onclick = (e) => { if (e.target === m && m.classList.contains('points')) fermer(); };
+  $('#ptLater', m).onclick = fermer;
+  $('#ptSave', m).onclick = enregistrerPoints;
+  $$('[data-pt-v]', m).forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.ptV, v = b.dataset.v;
+    ptDraft[id] = { ...ptDraft[id], v };
+    $$('[data-pt-v]', m).filter((x) => x.dataset.ptV === id).forEach((x) => { const on = x.dataset.v === v; x.classList.toggle('on', on); x.classList.toggle('alt', !on); x.setAttribute('aria-pressed', String(on)); });
+    $('#ptReste', m).textContent = resteLibelle(REPONSES, ptDraft); $('#ptErr', m).textContent = '';
+  }));
+  $$('[data-pt-note]', m).forEach((t) => t.addEventListener('input', () => { const id = t.dataset.ptNote; ptDraft[id] = { ...ptDraft[id], note: t.value }; $('#ptErr', m).textContent = ''; }));
+}
+function enregistrerPoints() {
+  const m = document.getElementById('modal'), err = $('#ptErr', m);
+  if (!ptDraft || !Object.keys(ptDraft).length) { err.textContent = 'Choisissez au moins une réponse ou touchez « Plus tard ».'; return; }
+  const seule = QUESTIONS.find((q) => ptDraft[q.id] && !ptDraft[q.id].v && !REPONSES[q.id] && String(ptDraft[q.id].note ?? '').trim());
+  if (seule) { err.textContent = `Choisissez une réponse pour « ${seule.titre} » avant d’enregistrer sa remarque.`; return; }
+  const { reg, changes } = enregistrer(REPONSES, ptDraft, { now: Date.now(), by: who() });
+  REPONSES = reg;
+  let garde = true;
+  if (changes.length) {
+    garde = ecrireReponses(ESPACE, localStore(), REPONSES);
+    if (!garde) note('points', 'réponses non écrites : stockage plein ou refusé');
+    markDirty(SYNC, ['~reponses']); saveSync(); scheduleSync(20000); paintSync();
+  }
+  m.hidden = true; ptDraft = null;
+  // voile répondue : appliquée comme un choix dans l’onglet ; quille répondue : tirant d’eau de l’onglet
+  if (changes.includes('voile') && BATEAU.bateau) appliquerVoile(REPONSES.voile.v);
+  else if (changes.includes('quille')) renderJ80Tab();
+  const reste = sansReponse(REPONSES).length;
+  note('points', `${changes.length} réponse(s) enregistrée(s), ${reste} sans réponse`);     // ni remarque ni nom au journal
+  toast(!garde ? 'Réponses non gardées sur ce téléphone : mémoire pleine'
+    : reste ? `Réponses enregistrées : ${reste} question${reste > 1 ? 's' : ''} encore sans réponse` : 'Réponses enregistrées : partagées avec l’équipage');
+}
+// Au lancement, après la carte : seulement si aOuvrir le permet (drapeau, question sans réponse, hors course et journée verrouillée, mode
+// départ fermé, aucune autre fenêtre, aucune saisie)
+function pointsAuDemarrage() {
+  const m = document.getElementById('modal');
+  if (aOuvrir({ espace: ESPACE, reg: REPONSES, verrou: raceLock(Date.now()).locked, depart: startMode.isOpen(), modale: !!m && !m.hidden, saisie: icBusy() })) ouvrirPoints({ auto: true });
+}
+// Réponses venues de l’archive (runSync, hors course et hors saisie) : fusionnées par date, écrites si quelque chose change ; la liste ouverte
+// est redessinée en gardant le brouillon
+function recoitReponses(distant) {
+  const { reg, nouvelles } = fusionner(REPONSES, distant);
+  if (canon(reg) === canon(REPONSES)) return;
+  REPONSES = reg;
+  if (!ecrireReponses(ESPACE, localStore(), REPONSES)) note('points', 'réponses reçues non écrites : stockage plein ou refusé');
+  // une voile répondue ailleurs est appliquée (hors course : runSync n’applique rien pendant une course) ; un choix manuel n’est remplacé que
+  // si la réponse change
+  if (nouvelles.includes('voile') && BATEAU.bateau) appliquerVoile(reg.voile.v);
+  else if (nouvelles.includes('quille')) renderJ80Tab();
+  if (ptOuverte()) dessinePoints();
+  const moi = who(), auteurs = [...new Set(nouvelles.map((id) => reg[id].by).filter((b) => b && b !== moi))];
+  if (auteurs.length) { note('points', `${nouvelles.length} réponse(s) reçue(s)`); toast(`Points à confirmer : réponses reçues de ${auteurs.join(', ')}`); }
 }
 
 // ───────────────────────── bouées : recalage par saisie (JUST-02, D-02 : possible, sans être mise en avant)
@@ -2298,6 +2384,8 @@ function syncDeps() {
     backup: () => { try { const brut = localStore()?.getItem(REG_KEY); if (brut != null) localStore().setItem('rade.regates.v1.bak', brut); } catch (e) { note('archive', 'copie de secours non écrite : ' + (e?.name || 'erreur')); } },
     canApply: () => !icBusy() && !markEdit && !SYNC.off,
     caps: ESPACE.caps?.archive,                                                    // plafonds de l’espace (Naos : ceux de js/archsync.js)
+    // réponses aux points à confirmer (261201-f00) : espace qui a le drapeau seulement ; Naos n’envoie ni ne reçoit jamais `reponses`
+    ...(ESPACE.pointsAConfirmer ? { getReponses: () => REPONSES, setReponses: recoitReponses } : {}),
   };
 }
 async function syncNow(reason) {

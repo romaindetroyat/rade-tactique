@@ -21,10 +21,12 @@ export const prefixe = (e) => (e === 'naos' ? env() : `${e}/${env()}`);
 // Archive par espace : plans d’eau acceptés, identifiants de régates réservés à un autre espace (graines), recalages partagés des bouées.
 // Naos = v43 exactement : un plan d’eau inconnu est retiré sans refuser la régate, aucun identifiant réservé, recalages gardés.
 // Ailleurs : une régate d’un autre plan d’eau (absent = Toulon) ou une graine de Naos est refusée (400), et les recalages sont vidés.
+// `reponses` (tâche rapide 261201-f00) : réponses aux « Points à confirmer », Tofinou seulement ; l’archive de Naos ne les garde jamais
+// (même drapeau que `pointsAConfirmer` de js/espaces.js, test de parité).
 const gele = (o) => Object.freeze(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Object.freeze({ ...v, venues: Object.freeze([...v.venues]), reserves: Object.freeze([...v.reserves]) })])));
 export const POLITIQUE = gele({
-  naos: { venues: ['toulon', 'brest'], reserves: [], recalage: true },
-  tofinou: { venues: ['bormes'], reserves: ['snpm-2026', 'gpen-2027'], recalage: false },
+  naos: { venues: ['toulon', 'brest'], reserves: [], recalage: true, reponses: false },
+  tofinou: { venues: ['bormes'], reserves: ['snpm-2026', 'gpen-2027'], recalage: false, reponses: true },
 });
 
 // Espaces dont l’IA est ouverte : un espace sans consignes propres n’a pas d’IA (jamais les consignes d’un autre espace). Tofinou : consignes

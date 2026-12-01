@@ -63,7 +63,8 @@ const VOILES = { genois: 'Génois', foc: 'Foc d’origine' };
 const nom = (v) => VOILES[v] ?? v;
 const fr = (x, d = 2) => (+x).toFixed(d).replace('.', ',');
 
-function renderBateau(el, { onImport, onReset, perf, onPerf, wind, bateau: b, voile, onVoile }) {
+// points (261201-f00, D-02, D-05) : { tirant, voile } répondus (textes ou null) à la place de « à confirmer » ; onPoints : bouton « Points à confirmer »
+function renderBateau(el, { onImport, onReset, perf, onPerf, wind, bateau: b, voile, onVoile, points = null, onPoints = null }) {
   const P = getPolar();
   const variantes = variantesDe({ bateau: b });
   const choisie = variantes.find((v) => v.voile === voile) ?? variantes[0];
@@ -79,11 +80,11 @@ function renderBateau(el, { onImport, onReset, perf, onPerf, wind, bateau: b, vo
   <div class="card"><h3>${esc(b.classe)} <small>bateau de l’espace</small></h3>
     <div class="kpis"><div class="kpi"><b>${fr(b.longueur)} m</b><span>longueur de coque</span></div>
     <div class="kpi"><b>${esc(b.virement_s)} s · ${esc(b.empannage_s)} s</b><span>perte au virement · à l’empannage (estimation)</span></div></div>
-    <div class="small muted">Tirant d’eau : ${tir} (à confirmer). Les pertes aux manœuvres sont une estimation utilisée par le routage : à mesurer sur les traces.</div>
+    <div class="small muted">Tirant d’eau : ${points?.tirant ? esc(points.tirant) : `${tir} (à confirmer)`}. Les pertes aux manœuvres sont une estimation utilisée par le routage : à mesurer sur les traces.</div>
     <label class="f">Voile d’avant</label>
     <div class="btns" role="group">${variantes.map((v) => `<button type="button" class="btn small${v === choisie ? ' on' : ' alt'}" data-voile="${esc(v.voile)}" aria-pressed="${v === choisie}">${esc(nom(v.voile))}</button>`).join('')}</div>
-    <div class="small muted">Génois : celui du certificat du sister-ship. Foc d’origine : polaire estimée, plus lente au près par petit temps. Voile du bateau à confirmer avec le skipper.</div>
-    ${perso ? `<div class="small">Polaire personnelle importée (${esc(P.source)}) : elle reste appliquée ; « Polaire par défaut » revient à celle du ${esc(b.classe)} (${esc(nom(choisie.voile))}).</div>` : ''}</div>
+    <div class="small muted">Génois : celui du certificat du sister-ship. Foc d’origine : polaire estimée, plus lente au près par petit temps. ${points?.voile ? `Voile du bateau : ${esc(points.voile)}.` : 'Voile du bateau à confirmer avec le skipper.'}</div>
+    ${perso ? `<div class="small">Polaire personnelle importée (${esc(P.source)}) : elle reste appliquée ; « Polaire par défaut » revient à celle du ${esc(b.classe)} (${esc(nom(choisie.voile))}).</div>` : ''}${onPoints ? '<div class="btns"><button type="button" class="btn small alt" id="ptTab">Points à confirmer</button></div>' : ''}</div>
   <div class="card"><h3>Vitesses cibles ${esc(b.classe)} <small>${esc(P.source)}</small></h3><div class="tablewrap"><table class="t">
     <tr><th>Vent</th><th>Près TWA</th><th>Vit.</th><th>VMG</th><th>Spi dès</th><th>Portant TWA</th><th>Vit.</th><th>VMG</th></tr>
     ${targets.map((r) => `<tr><td><b>${r.t}</b></td><td>${Math.round(r.up.twa)}°</td><td>${r.up.bsp.toFixed(1)}</td><td>${r.up.vmg.toFixed(1)}</td><td>${r.spi}°</td><td>${Math.round(r.down.twa)}°</td><td>${r.down.bsp.toFixed(1)}</td><td>${r.down.vmg.toFixed(1)}</td></tr>`).join('')}
@@ -101,6 +102,7 @@ function renderBateau(el, { onImport, onReset, perf, onPerf, wind, bateau: b, vo
   el.querySelector('#pf').oninput = (e) => { el.querySelector('#pfL').textContent = `${Math.round(e.target.value * 100)} %`; };
   el.querySelector('#pf').onchange = (e) => onPerf(+e.target.value);
   el.querySelector('#polReset').onclick = onReset;
+  if (onPoints) el.querySelector('#ptTab').onclick = () => onPoints();
   for (const bt of el.querySelectorAll('[data-voile]')) bt.onclick = () => { const v = bt.getAttribute('data-voile'); if (v !== choisie?.voile) onVoile?.(v); };
   el.querySelector('#polFile').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
