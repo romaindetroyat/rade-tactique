@@ -100,3 +100,15 @@ export function pointsHTML(reg, brouillon = {}, { auto = false } = {}) {
 }
 // Texte du décompte (mis à jour sans redessiner la fenêtre, quand un choix change)
 export const resteLibelle = (reg, brouillon) => resteTexte(resteAvec(propres(reg), brouillon));
+
+// Onglet du bateau (D-02) : tirant d’eau et voile répondus, avec l’auteur et la date ; null sans réponse (l’onglet garde « à confirmer »)
+const repondu = (e, libelle) => `${libelle} (réponse de ${e.by || 'ce téléphone'} ${quand(e.t)})`;
+const VOILE_TXT = { genois: 'génois', foc: 'foc' };
+export function texteTirant(reg) {
+  const e = reg?.quille;
+  return reponseValide('quille', e) ? repondu(e, QUESTIONS[1].choix.find((c) => c.v === e.v).label) : null;
+}
+export function texteVoile(reg) {
+  const e = reg?.voile;
+  return reponseValide('voile', e) ? repondu(e, VOILE_TXT[e.v]) : null;
+}

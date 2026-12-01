@@ -3710,7 +3710,9 @@ async function tofinouBateau({ browser }) {
     const onglet = async () => (await texte(page, 'section[data-tab=j80]')).replace(/\s+/g, ' ');
     let t = await onglet();
     assert.ok(!/J80|J-80/.test(await page.locator('section[data-tab=j80]').innerHTML()), 'aucune mention « J80 » dans l’onglet du Tofinou');
-    for (const m of ['Tofinou 9.5', '9,47 m', '2,20 m quille basse', '1,20 m quille relevée', 'à confirmer', '11 s · 8 s', 'estimation', 'ORC Club 2026 (Tofinou 9.5, sister-ship) — à recaler'])
+    // réponses aux points à confirmer semées par ouvreContexte (génois, 2,20 m, 261201-f00) : elles remplacent « à confirmer » ; l’onglet sans
+    // réponse (« 2,20 m quille basse, 1,20 m quille relevée (à confirmer) ») est vérifié par tests/tofinou.test.mjs
+    for (const m of ['Tofinou 9.5', '9,47 m', 'Tirant d’eau : 2,20 m (réponse de ce téléphone le 01/10 à 10:00).', 'Voile du bateau : génois (réponse de ce téléphone le 01/10 à 10:00).', '11 s · 8 s', 'estimation', 'ORC Club 2026 (Tofinou 9.5, sister-ship) — à recaler'])
       assert.ok(t.includes(m), `onglet : « ${m} »`);
     assert.equal(await page.locator('section[data-tab=j80] [data-voile=genois].on').count(), 1, 'génois par défaut');
     assert.equal(await page.evaluate(() => localStorage.getItem('rade.bateau.v1')), null, 'aucune clé avant le choix');
@@ -4739,12 +4741,15 @@ async function ptAbsente(page, quand) {
 }
 // D-01 à D-07 : (A) le téléphone de Frédéric ouvre l’app de Tofinou : la liste s’ouvre, « Plus tard » la ferme et elle revient au lancement
 // suivant ; des réponses partielles (dont « À corriger » avec une remarque hostile) la font revenir avec ces réponses ; les cinq réponses la font
-// disparaître ; la synchronisation les porte dans l’archive de Tofinou, signées par le serveur.
+// disparaître ; la synchronisation les porte dans l’archive de Tofinou, signées par le serveur ; l’onglet Tofinou montre la quille répondue et
+// la voile répondue est appliquée. (B) Le téléphone de Romain voit la liste, « Plus tard », se synchronise : il reçoit les réponses signées
+// Frédéric et la voile ; l’aide rouvre la liste avec ces réponses ; plus de liste au lancement suivant. (C) Un téléphone de Tofinou sans
+// réponse dont le chrono tourne (course) : aucune liste. (D) Le téléphone de Naos : aucune liste, rien dans l’aide, aucune clé, rien envoyé.
 async function tofinouPoints({ browser, base: base0 }) {
   const base = baseSur(base0, HOTES_ESSAI.tofinou);
   const m = await mondeArchive('2026-12-02T09:14:00Z');           // mercredi : pas un jour du Challenge de la Baie (aucun verrou de journée)
-  const telephone = async (nom, opts = {}) => {
-    const ctx = await ouvreContexte(browser, { heure: new Date(m.t).toISOString(), points: false, ...opts }); m.ctxs.push(ctx);
+  const telephone = async (nom) => {
+    const ctx = await ouvreContexte(browser, { heure: new Date(m.t).toISOString(), points: false }); m.ctxs.push(ctx);
     await membreEspace(ctx, { membre: nom, espace: 'tofinou' });
     await archiveEspace(ctx, m, nom, { espace: 'tofinou' });
     const { page, erreurs } = await ouvrePage(ctx);
@@ -4797,7 +4802,65 @@ async function tofinouPoints({ browser, base: base0 }) {
     assert.deepEqual(Object.values(doc.reponses).map((e) => e.by), Array(5).fill('Frédéric'), 'réponses signées par le serveur');
     assert.equal(doc.reponses.bouees.note, HOSTILE_PT);
     assert.deepEqual([doc.reponses.voile.v, doc.reponses.quille.v, doc.reponses.bouees.v], ['foc', '120', 'corriger']);
+    // onglet Tofinou : quille répondue, voile répondue appliquée (rade.bateau.v1)
+    await P.click('#tabs button[data-tab=j80]');
+    const ongletF = (await texte(P, 'section[data-tab=j80]')).replace(/\s+/g, ' ');
+    assert.ok(ongletF.includes('Tirant d’eau : 1,20 m (réponse de Frédéric le 02/12 à 10:14).'), `onglet : ${ongletF.slice(0, 400)}`);
+    assert.equal(await P.locator('section[data-tab=j80] [data-voile=foc].on').count(), 1, 'foc pressé');
+    assert.equal(await P.evaluate(() => localStorage.getItem('rade.bateau.v1')), '{"voile":"foc"}');
     sansErreur(F.erreurs, 'Frédéric');
+
+    // ───── (B) téléphone de Romain
+    const R = await telephone('Romain'), Q = R.page;
+    await ptAttend(Q);
+    await Q.click('#ptLater');
+    await synchronise(m, R);
+    await Q.waitForFunction(() => Object.keys(JSON.parse(localStorage.getItem('rade.points.v1') || '{}')).length === 5, null, { timeout: 20000 });
+    const recues = await Q.evaluate(() => JSON.parse(localStorage.getItem('rade.points.v1')));
+    assert.deepEqual(Object.values(recues).map((e) => e.by), Array(5).fill('Frédéric'), 'réponses reçues signées Frédéric');
+    assert.equal(await Q.evaluate(() => localStorage.getItem('rade.bateau.v1')), '{"voile":"foc"}', 'voile répondue appliquée');
+    if (await ptVisible(Q)) await Q.click('#ptLater');
+    await ouvreAide(Q);
+    assert.match(await texte(Q, '#pointsAide'), /Points à confirmer · toutes répondues/);
+    await Q.click('#pointsOuvrir');
+    await ptAttend(Q);
+    const tq = await texteModal(Q);
+    assert.ok(tq.includes('Réponse de Frédéric le 02/12 à 10:14') && tq.includes('Réponse de Frédéric le 02/12 à 10:15'), tq.slice(0, 400));
+    assert.equal(await texte(Q, '#ptReste'), 'Toutes les questions ont une réponse');
+    assert.equal(await Q.inputValue('[data-pt-note="bouees"]'), HOSTILE_PT, 'remarque intacte sur le téléphone de Romain');
+    assert.equal(await Q.locator('#modal img').count(), 0);
+    await Q.click('#ptLater');
+    await ouvreApp(Q, base);
+    await ptAbsente(Q, 'chez Romain une fois les réponses reçues');
+    sansErreur(R.erreurs, 'Romain');
+
+    // ───── (C) téléphone de Tofinou sans réponse, chrono repris (course) : aucune liste
+    // premier lancement hors course (le pack de Bormes se télécharge : jamais pendant une course) : la liste s’ouvre, « Plus tard » ; puis le
+    // chrono est lancé (fin 10 min après l’heure du téléphone, hors de la séquence de départ où les calculs sont reportés) et l’app relancée
+    const C = await telephone('Romain');
+    await ptAttend(C.page);
+    await C.page.click('#ptLater');
+    assert.equal(await C.page.evaluate(() => localStorage.getItem('rade.points.v1')), null, 'aucune réponse sur ce téléphone');
+    await C.page.evaluate((fin) => localStorage.setItem('rade.timer.v1', JSON.stringify({ end: fin })), m.t + 10 * 60e3);
+    await ouvreApp(C.page, base);
+    assert.equal(await C.page.evaluate(() => JSON.parse(localStorage.getItem('rade.timer.v1')).end), m.t + 10 * 60e3, 'chrono repris');
+    await ptAbsente(C.page, 'pendant une course (chrono repris)');
+    sansErreur(C.erreurs, 'course');
+
+    // ───── (D) téléphone de Naos
+    const N = await telephoneArchive(browser, base0, m, 'Teiva');
+    await ptAbsente(N.page, 'chez Naos');
+    await ouvreAide(N.page);
+    assert.equal(await N.page.locator('#pointsAide, #pointsOuvrir').count(), 0, 'aide de Naos sans « Points à confirmer »');
+    assert.doesNotMatch(await texteModal(N.page), /Points à confirmer/);
+    await fermeAide(N.page);
+    await synchronise(m, N);
+    assert.equal(await N.page.evaluate(() => localStorage.getItem('rade.points.v1')), null, 'Naos : aucune clé rade.points.v1');
+    assert.ok((m.puts || []).length > 0, 'le téléphone de Naos a envoyé son document');
+    assert.ok((m.puts || []).every((b) => !b.includes('reponses')), 'aucun corps envoyé par Naos ne porte `reponses`');
+    const naos = [...m.blob.store.entries()].filter(([k]) => !k.startsWith('tofinou/'));
+    assert.ok(naos.length > 0 && naos.every(([, v]) => !v.text.includes('reponses')), 'aucun document de Naos ne porte `reponses`');
+    sansErreur(N.erreurs, 'Naos');
   } finally {
     for (const c of m.ctxs) await c.close().catch(() => { /* déjà fermé */ });
   }

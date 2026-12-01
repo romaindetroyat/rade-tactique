@@ -12,7 +12,8 @@ import { createHandler, cleanDoc, attribute } from '../api/archive.js';
 import { POLITIQUE } from '../api/_espace.js';
 import { ESPACES } from '../js/espaces.js';
 import { buildDoc, applyDoc, runSync } from '../js/archsync.js';
-import { QUESTIONS, POINTS_KEY, lireReponses, ecrireReponses, sansReponse, enregistrer, fusionner, aOuvrir, quand, pointsHTML } from '../js/aconfirmer.js';
+import { QUESTIONS, POINTS_KEY, lireReponses, ecrireReponses, sansReponse, enregistrer, fusionner, aOuvrir, quand, pointsHTML, texteTirant, texteVoile } from '../js/aconfirmer.js';
+import { renderJ80 } from '../js/j80.js';
 import { createFakeBlob, invoke } from './helpers/fakeblob.mjs';
 
 const T = Date.parse('2026-12-02T09:14:00Z');                  // « maintenant » du serveur : 10:14 à Paris
@@ -349,4 +350,93 @@ test('gardes statiques de js/app.js : ouverture hors course et hors mode départ
   // lecture de rade.points.v1 conditionnée par le drapeau ; aucun accès direct à la clé dans js/app.js
   assert.ok(!/['"`]rade\.points\.v1/.test(app), 'aucune chaîne rade.points.v1 dans js/app.js');
   assert.match(app, /ESPACE\.pointsAConfirmer \? lireReponses\(ESPACE, localStore\(\)\) : \{\}/);
+});
+
+// ───────────────────────── tâche 2 : voile et tirant d’eau répondus, entrées de l’aide et de l’onglet
+
+test('texteTirant, texteVoile : réponse, auteur (ou « ce téléphone ») et date ; null sans réponse', () => {
+  assert.equal(texteTirant({ quille: { v: '120', t: T, by: 'Frédéric' } }), '1,20 m (réponse de Frédéric le 02/12 à 10:14)');
+  assert.equal(texteTirant({ quille: { v: '220', t: T, by: null } }), '2,20 m (réponse de ce téléphone le 02/12 à 10:14)');
+  assert.equal(texteTirant({}), null);
+  assert.equal(texteTirant({ quille: { v: '150', t: T } }), null);
+  assert.equal(texteVoile({ voile: { v: 'foc', t: T, by: 'Frédéric' } }), 'foc (réponse de Frédéric le 02/12 à 10:14)');
+  assert.equal(texteVoile({ voile: { v: 'genois', t: T } }), 'génois (réponse de ce téléphone le 02/12 à 10:14)');
+  assert.equal(texteVoile(null), null);
+});
+
+function onglet(extra = {}) {
+  const { document } = parseHTML('<html><body><section data-tab="j80"></section></body></html>');
+  const el = document.querySelector('section'), appels = [];
+  renderJ80(el, { onImport() {}, onReset() {}, perf: 0.95, onPerf() {}, wind: { spd: 6, dir: 260 }, bateau: ESPACES.tofinou.bateau, voile: 'genois', onVoile: (v) => appels.push(v), ...extra });
+  return { el, appels, t: el.textContent.replace(/\s+/g, ' ') };
+}
+
+test('onglet Tofinou : tirant d’eau et voile répondus à la place de « à confirmer », bouton « Points à confirmer » ; sans option : HTML inchangé', () => {
+  const avant = onglet().el.innerHTML;
+  assert.equal(onglet({ points: undefined, onPoints: undefined }).el.innerHTML, avant, 'sans option points : identique');
+  assert.equal(onglet({ points: { tirant: null, voile: null } }).el.innerHTML, avant, 'sans réponse : identique');
+  const clics = [];
+  const o = onglet({ points: { tirant: '1,20 m (réponse de Frédéric le 02/12 à 10:14)', voile: 'foc (réponse de <b>F</b> le 02/12 à 10:14)' }, onPoints: () => clics.push('points') });
+  assert.ok(o.t.includes('Tirant d’eau : 1,20 m (réponse de Frédéric le 02/12 à 10:14).'), o.t.slice(0, 600));
+  assert.ok(!/Tirant d’eau :[^.]*\(à confirmer\)/.test(o.t), 'plus de « (à confirmer) » sur la ligne du tirant');
+  assert.ok(o.t.includes('Les pertes aux manœuvres sont une estimation'), 'phrase sur les pertes gardée');
+  assert.ok(o.t.includes('Voile du bateau : foc (réponse de <b>F</b> le 02/12 à 10:14).'));
+  assert.ok(!o.t.includes('Voile du bateau à confirmer avec le skipper'));
+  assert.equal(o.el.querySelectorAll('b').length > 0 && [...o.el.querySelectorAll('b')].some((b) => b.textContent === 'F'), false, 'nom échappé');
+  const bt = o.el.querySelector('#ptTab');
+  assert.equal(bt.textContent, 'Points à confirmer');
+  bt.click();
+  assert.deepEqual(clics, ['points']);
+  assert.equal(onglet({ points: { tirant: null, voile: null } }).el.querySelector('#ptTab'), null, 'sans onPoints : aucun bouton');
+});
+
+test('openGuide avec setPointsAide : paragraphe #pointsAide construit par le DOM avant #appVersion ; sans lui, fenêtre identique', async () => {
+  const help = await import('../js/help.js');
+  const { window, document } = parseHTML('<html><body></body></html>');
+  const avant = { document: globalThis.document, location: globalThis.location };
+  globalThis.document = document;
+  Object.defineProperty(globalThis, 'location', { value: { hostname: 'tofinou-bormes.vercel.app' }, configurable: true, writable: true });
+  try {
+    const rendu = () => { help.openGuide(); return document.getElementById('modal'); };
+    const sans = rendu().innerHTML;
+    assert.ok(!sans.includes('pointsAide'));
+    const ouverts = [];
+    let reste = 2;
+    help.setPointsAide(() => ({ reste, ouvrir: () => ouverts.push(1) }));
+    const m = rendu();
+    const p = m.querySelector('#pointsAide');
+    assert.ok(p, 'paragraphe présent');
+    assert.equal(p.nextElementSibling?.id, 'appVersion');
+    assert.equal(m.querySelector('#pointsOuvrir').textContent, 'Points à confirmer');
+    assert.match(p.textContent, /· 2 sans réponse$/);
+    m.querySelector('#pointsOuvrir').click();
+    assert.deepEqual(ouverts, [1]);
+    reste = 0;
+    assert.match(rendu().querySelector('#pointsAide').textContent, /· toutes répondues$/);
+    assert.equal(rendu().innerHTML.replace(/<p[^>]*id="pointsAide"[^>]*>[\s\S]*?<\/p>/, ''), sans, 'le reste de la fenêtre est identique');
+    assert.ok(!/innerHTML[^\n]*pointsAide/.test(readFileSync(ROOT + 'js/help.js', 'utf8')), 'construit par le DOM');
+    help.setPointsAide(null);
+    assert.equal(rendu().innerHTML, sans, 'sans setPointsAide : identique');
+  } finally {
+    help.setPointsAide(null);
+    globalThis.document = avant.document;
+    Object.defineProperty(globalThis, 'location', { value: avant.location, configurable: true, writable: true });
+    void window;
+  }
+});
+
+test('fusionner : « voile » nouvelle seulement si la valeur ou la date change', () => {
+  const local = { voile: { v: 'foc', t: 1000, by: null } };
+  assert.deepEqual(fusionner(local, { voile: { v: 'foc', t: 1000, by: 'Frédéric' } }).nouvelles, []);
+  assert.deepEqual(fusionner(local, { voile: { v: 'foc', t: 2000, by: 'Frédéric' } }).nouvelles, ['voile']);
+  assert.deepEqual(fusionner(local, { voile: { v: 'genois', t: 900, by: 'Romain' } }).nouvelles, [], 'plus ancienne : perdue');
+});
+
+test('gardes statiques (tâche 2) : appliquerVoile partagé par l’onglet et les réponses ; onglet et aide reliés sous le drapeau', () => {
+  const app = readFileSync(ROOT + 'js/app.js', 'utf8');
+  assert.match(bodyOf(app, 'appliquerVoile'), /choisirVoile\(ESPACE, localStore\(\), v\)[\s\S]*appliquerPolaireEspace\(ESPACE, localStore\(\)\)/);
+  assert.match(bodyOf(app, 'renderJ80Tab'), /onVoile: appliquerVoile/);
+  assert.match(bodyOf(app, 'renderJ80Tab'), /ESPACE\.pointsAConfirmer \? \{ points: /);
+  assert.match(bodyOf(app, 'recoitReponses'), /appliquerVoile\(/);
+  assert.match(app, /if \(ESPACE\.pointsAConfirmer\) setPointsAide\(/);
 });

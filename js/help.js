@@ -177,6 +177,22 @@ export function lienChangerEspace(doc, hote, espaces = espacesMembre) {
   return p;
 }
 
+// Points à confirmer (261201-f00, D-05) : fonction posée par js/app.js dans l’espace Tofinou seulement, qui rend { reste, ouvrir } ;
+// sans elle (Naos), la fenêtre d’aide est celle d’avant
+let pointsAide = null;
+export function setPointsAide(fn) { pointsAide = typeof fn === 'function' ? fn : null; }
+// Paragraphe « Points à confirmer » de l’aide, construit par le DOM (aucun HTML)
+function paragraphePoints(doc, { reste, ouvrir }) {
+  const p = doc.createElement('p'); p.className = 'small'; p.id = 'pointsAide';
+  const b = doc.createElement('button');
+  b.type = 'button'; b.className = 'btn small alt'; b.id = 'pointsOuvrir'; b.textContent = 'Points à confirmer';
+  b.onclick = () => ouvrir();
+  const t = doc.createElement('span');
+  t.textContent = reste ? ` · ${reste} sans réponse` : ' · toutes répondues';
+  p.append(b, t);
+  return p;
+}
+
 // La version vient de js/version.js (généré) ; la note est affichée échappée. Rien n’est envoyé au serveur.
 export function openGuide() {
   const m = modal(`${guideDe(ESPACE)}<p class="small muted" id="appVersion">Version ${esc(BUILD.label)} — ${esc(BUILD.note)}</p>
@@ -184,6 +200,7 @@ export function openGuide() {
   m.querySelector('#openJournal').onclick = openJournal;
   const lien = lienChangerEspace(document, location.hostname);
   if (lien) m.querySelector('#appVersion').before(lien);
+  if (pointsAide) (m.querySelector('#changerEspace') || m.querySelector('#appVersion')).before(paragraphePoints(document, pointsAide()));
 }
 
 // Journal de diagnostic (FIAB-07) : lire, copier, partager, vider. Le texte est posé par textContent, jamais en HTML.
