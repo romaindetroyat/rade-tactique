@@ -3536,8 +3536,10 @@ async function brestAvion({ browser }) {
     await pret(A.page);
     assert.equal(await A.page.evaluate(() => !!navigator.serviceWorker.controller), true);
     assert.equal(await texte(A.page, '#regBar .regname'), 'Entraînement libre · Brest');
-    await A.page.waitForFunction(() => /hors ligne/.test(document.querySelector('#wxNone')?.textContent || ''), null, { timeout: 30000 });
-    assert.match(await texte(A.page, '#wxNone'), /Pas encore de prévision chargée \(hors ligne\)\. Le mode « Manuel » reste disponible\./);
+    // v45 : l’instantané embarqué de Brest existe ; hors réseau, l’app le montre (et dit qu’il ne couvre pas le jour) au lieu de « aucune prévision »
+    await A.page.waitForFunction(() => /hors ligne/.test(document.querySelector('#wxNone')?.textContent || '') || /embarquées dans l’app/.test(document.querySelector('#noWx')?.textContent || ''), null, { timeout: 30000 });
+    if (await A.page.$('#noWx')) assert.match(await texte(A.page, '#noWx'), /Aucune prévision pour ce jour\. Les prévisions chargées sont celles embarquées dans l’app .* vent manuel/);
+    else assert.match(await texte(A.page, '#wxNone'), /Pas encore de prévision chargée \(hors ligne\)\. Le mode « Manuel » reste disponible\./);
     await cartePlanEau(A.page, 'ready');
     assert.equal(await texte(A.page, '#pkState'), 'Rade de Brest : Prêt hors réseau');
     sansErreur(A.erreurs, 'A hors réseau à Brest');
